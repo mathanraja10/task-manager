@@ -1,35 +1,27 @@
-# Task Manager - full stack in Docker.
+# Task Manager - production Compose setup.
+# Pre-built images are pulled from GHCR; no local builds on the production server.
 #
-#   cp .env.example .env          # then set JWT_SECRET / POSTGRES_PASSWORD
-#   docker compose up -d --build
+# Prerequisites (external networks must exist on the host):
+#   docker network create pg-db
+#   docker network create reverse-proxy
+#
+# Deployment:
+#   cp .env.example .env          # set POSTGRES_USER, POSTGRES_PASSWORD, JWT_SECRET, GHCR_OWNER
+#   docker compose pull
+#   docker compose up -d
 #   open http://localhost:8080
 #
-# Optional demo data:   docker compose --profile seed run --rm seed
-# Dev (hot reload):     docker compose -f docker-compose.yml -f compose.dev.yml up --build
+# Optional demo data:
+#   docker compose --profile seed run --rm seed
+#
+# Dev (hot reload):
+#   docker compose -f docker-compose.yml -f compose.dev.yml up --build
 
 name: task-manager
 
-x-database-url: &database-url postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-task_manager}
+x-database-url: &database-url postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
 
 services:
-  db:
-    image: postgres:18-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-task_manager}
-    volumes:
-      # PostgreSQL 18+ images keep data under /var/lib/postgresql/<version>
-      - pgdata:/var/lib/postgresql
-    healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -h localhost -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
-    networks: [backend]
-
   redis:
     image: redis:7-alpine
     restart: unless-stopped
@@ -40,28 +32,33 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-    networks: [backend]
+    networks:
+      - backend
 
   # Applies Prisma migrations, then exits. The API waits for it to succeed.
   migrate:
-    build:
-      context: ./backend
-      target: migrate
+    image: 'ghcr.io/${GHCR_OWNER:-<github-username>}/task-manager-migrate:${TAG:-latest}'
+    command:
+      - npx
+      - prisma
+      - migrate
+      - deploy
     environment:
       DATABASE_URL: *database-url
-    depends_on:
-      db:
-        condition: service_healthy
     restart: 'no'
-    networks: [backend]
+    networks:
+      - backend
+      - pg-db
 
   # Demo users + tasks (password: Password123). Only runs when asked:
   #   docker compose --profile seed run --rm seed
   seed:
-    build:
-      context: ./backend
-      target: migrate
-    command: ['npx', 'prisma', 'db', 'seed']
+    image: 'ghcr.io/${GHCR_OWNER:-<github-username>}/task-manager-migrate:${TAG:-latest}'
+    command:
+      - npx
+      - prisma
+      - db
+      - seed
     environment:
       DATABASE_URL: *database-url
     depends_on:
@@ -69,13 +66,12 @@ services:
         condition: service_completed_successfully
     profiles: [seed]
     restart: 'no'
-    networks: [backend]
+    networks:
+      - backend
+      - pg-db
 
   api:
-    build:
-      context: ./backend
-      target: runtime
-    image: task-manager-api:latest
+    image: 'ghcr.io/${GHCR_OWNER:-<github-username>}/task-manager-api:${TAG:-latest}'
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -90,8 +86,6 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       TRUST_PROXY: 1 # nginx sits in front
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
       migrate:
@@ -99,27 +93,27 @@ services:
     # Not published to the host: the browser reaches it through nginx (/api).
     expose: ['5000']
     stop_grace_period: 15s # > the app's 10s graceful-shutdown timeout
-    networks: [backend, frontend]
+    networks:
+      - backend
+      - frontend
+      - pg-db
 
   web:
-    build:
-      context: ./frontend
-      target: runtime
-      args:
-        VITE_API_URL: /api
-    image: task-manager-web:latest
+    image: 'ghcr.io/${GHCR_OWNER:-<github-username>}/task-manager-web:${TAG:-latest}'
     restart: unless-stopped
-    ports:
-      - '${WEB_PORT:-8080}:8080'
     depends_on:
       api:
         condition: service_healthy
-    networks: [frontend]
+    networks:
+      - frontend
+      - reverse-proxy
 
-volumes:
-  pgdata:
-
-# db and redis are only reachable from the API, never from the web container.
 networks:
   backend:
   frontend:
+  pg-db:
+    external: true
+    name: pg-db
+  reverse-proxy:
+    external: true
+    name: reverse-proxy

@@ -10,13 +10,42 @@
 
 services:
   db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-root}
+      POSTGRES_DB: ${POSTGRES_DB:-task_manager}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h localhost -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
     ports: ['5434:5432']
+    networks:
+      backend:
+        aliases:
+          - postgres
 
   redis:
     ports: ['6379:6379']
 
+  migrate:
+    build:
+      context: ./backend
+      target: migrate
+    image: task-manager-migrate:dev
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-root}@postgres:5432/${POSTGRES_DB:-task_manager}
+    networks:
+      - backend
+
   api:
     build:
+      context: ./backend
       target: dev
     image: task-manager-api:dev
     environment:
@@ -40,6 +69,7 @@ services:
 
   web:
     build:
+      context: ./frontend
       target: dev
     image: task-manager-web:dev
     environment:
@@ -51,3 +81,12 @@ services:
       - /app/node_modules
     healthcheck:
       disable: true
+
+volumes:
+  pgdata:
+
+networks:
+  pg-db:
+    external: false
+  reverse-proxy:
+    external: false

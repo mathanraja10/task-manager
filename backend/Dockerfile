@@ -46,6 +46,8 @@ RUN npm prune --omit=dev && npm cache clean --force
 
 # ---- runtime: final production image ----------------------------------------
 FROM base AS runtime
+LABEL org.opencontainers.image.source="https://github.com/<github-username>/task-manager"
+LABEL org.opencontainers.image.description="Task Manager REST API"
 ENV NODE_ENV=production \
     PORT=5000
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
